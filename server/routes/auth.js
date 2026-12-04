@@ -1,6 +1,13 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { db, logActivity, resolvePermissions } from '../db.js';
+import {
+  db,
+  DEFAULT_ROLE_PERMISSIONS,
+  createNotification,
+  logActivity,
+  resolvePermissions,
+  withTransaction,
+} from '../db.js';
 import { requireAuth, signToken } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -56,6 +63,97 @@ router.post('/login', (req, res) => {
   });
 
   res.json({ user: safeUser, token });
+});
+
+router.post('/signup', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const username = String(req.body?.username || '').trim();
+  const email = String(req.body?.email || '').trim();
+  const phone = String(req.body?.phone || '').trim();
+  const department = String(req.body?.department || 'Warehouse Operations').trim();
+  const password = String(req.body?.password || '');
+
+  if (!name || !username || !email || !password) {
+    return res.status(400).json({ error: 'Full name, username, email, and password are required.' });
+  }
+  if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({
+      error: 'Username must be 3–32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+    .get(username, email);
+  if (existing) {
+    return res.status(409).json({ error: 'An account with this username or email already exists.' });
+  }
+
+  const role = 'Staff';
+  const permissions = DEFAULT_ROLE_PERMISSIONS.Staff;
+
+  const safeUser = withTransaction(() => {
+    const hash = bcrypt.hashSync(password, 10);
+    const info = db
+      .prepare(`
+        INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+      `)
+      .run(name, username, email, hash, role, phone, department, JSON.stringify(permissions));
+
+    const userId = Number(info.lastInsertRowid);
+
+    db.prepare(`
+      INSERT INTO staff (user_id, full_name, username, email, phone, department, status)
+      VALUES (?, ?, ?, ?, ?, ?, 'Active')
+    `).run(userId, name, username, email, phone, department);
+
+    const createdUser = {
+      id: userId,
+      name,
+      username,
+      email,
+      role,
+      phone,
+      department,
+      permissions: resolvePermissions(role, permissions),
+      status: 'Active',
+    };
+
+    logActivity({
+      user: createdUser,
+      action: 'Signed Up',
+      entity_type: 'auth',
+      entity_id: userId,
+      details: `${name} (@${username}) registered a new Staff account`,
+    });
+
+    const admins = db
+      .prepare("SELECT id FROM users WHERE status = 'Active' AND role = 'Admin'")
+      .all();
+    for (const adm of admins) {
+      createNotification({
+        type: 'order_created',
+        title: 'New User Registered',
+        message: `${name} (@${username}, ${email}) signed up as Staff. Review role or permissions under User Accounts if needed.`,
+        user_id: adm.id,
+      });
+    }
+
+    return createdUser;
+  });
+
+  const token = signToken(safeUser);
+  res.cookie('token', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000,
+  });
+
+  res.status(201).json({ user: safeUser, token });
 });
 
 router.post('/logout', (_req, res) => {

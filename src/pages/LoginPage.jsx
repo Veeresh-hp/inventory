@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Warehouse, Lock, User, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { Warehouse, Lock, User, Eye, EyeOff, KeyRound, Mail, Phone, Building } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -8,16 +8,28 @@ import { apiRequest, assetUrl } from '../api/client.js';
 import Modal from '../components/Modal.jsx';
 
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, signup } = useAuth();
   const { settings } = useSettings();
   const toast = useToast();
   const navigate = useNavigate();
+
+  const [mode, setMode] = useState('login'); // 'login' | 'signup'
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const [signupForm, setSignupForm] = useState({
+    name: '',
+    username: '',
+    email: '',
+    phone: '',
+    department: 'Warehouse Operations',
+    password: '',
+    confirmPassword: '',
+  });
 
   // Forgot Password state
   const [forgotOpen, setForgotOpen] = useState(false);
@@ -43,6 +55,46 @@ export default function LoginPage() {
       navigate('/');
     } catch (err) {
       setErrorMsg(err.message || 'Login failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSignupSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (
+      !signupForm.name.trim() ||
+      !signupForm.username.trim() ||
+      !signupForm.email.trim() ||
+      !signupForm.password
+    ) {
+      setErrorMsg('Full name, username, email, and password are required.');
+      return;
+    }
+    if (signupForm.password.length < 6) {
+      setErrorMsg('Password must be at least 6 characters long.');
+      return;
+    }
+    if (signupForm.password !== signupForm.confirmPassword) {
+      setErrorMsg('Password and Confirm Password do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await signup({
+        name: signupForm.name.trim(),
+        username: signupForm.username.trim(),
+        email: signupForm.email.trim(),
+        phone: signupForm.phone.trim(),
+        department: signupForm.department.trim(),
+        password: signupForm.password,
+      });
+      toast.success('Account created! Welcome to the warehouse system.');
+      navigate('/');
+    } catch (err) {
+      setErrorMsg(err.message || 'Sign up failed.');
     } finally {
       setSubmitting(false);
     }
@@ -118,8 +170,41 @@ export default function LoginPage() {
             {settings.company_name || 'StockFlow Warehouse'}
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Sign in to manage your warehouse inventory
+            {mode === 'login'
+              ? 'Sign in to manage your warehouse inventory'
+              : 'Create a new account to access the warehouse'}
           </p>
+        </div>
+
+        <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200 mb-6">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setErrorMsg('');
+            }}
+            className={`py-2 rounded-lg text-sm font-medium transition-colors ${
+              mode === 'login'
+                ? 'bg-white text-blue-600 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('signup');
+              setErrorMsg('');
+            }}
+            className={`py-2 rounded-lg text-sm font-medium transition-colors ${
+              mode === 'signup'
+                ? 'bg-white text-blue-600 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Sign Up
+          </button>
         </div>
 
         {errorMsg && (
@@ -128,64 +213,195 @@ export default function LoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">
-              Email or Username
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="admin@warehouse.in or admin"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                autoComplete="username"
-              />
+        {mode === 'login' ? (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                Email or Username
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="admin@warehouse.in or admin"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  autoComplete="username"
+                />
+              </div>
             </div>
-          </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-sm font-medium text-slate-700">Password</label>
-              <button
-                type="button"
-                onClick={openForgotModal}
-                className="text-xs font-medium text-blue-600 hover:text-blue-700"
-              >
-                Forgot Password?
-              </button>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-sm font-medium text-slate-700">Password</label>
+                <button
+                  type="button"
+                  onClick={openForgotModal}
+                  className="text-xs font-medium text-blue-600 hover:text-blue-700"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label="Toggle password visibility"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                autoComplete="current-password"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                aria-label="Toggle password visibility"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm shadow-xs transition-colors disabled:opacity-60"
-          >
-            {submitting ? 'Signing in...' : 'Login'}
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm shadow-xs transition-colors disabled:opacity-60"
+            >
+              {submitting ? 'Signing in...' : 'Login'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSignupSubmit} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Full Name *
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  value={signupForm.name}
+                  onChange={(e) => setSignupForm({ ...signupForm, name: e.target.value })}
+                  placeholder="e.g. Rahul Sharma"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Username *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={signupForm.username}
+                  onChange={(e) => setSignupForm({ ...signupForm, username: e.target.value })}
+                  placeholder="rahul_s"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Phone Number
+                </label>
+                <div className="relative">
+                  <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={signupForm.phone}
+                    onChange={(e) => setSignupForm({ ...signupForm, phone: e.target.value })}
+                    placeholder="+91 98765 43210"
+                    className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Email Address *
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={signupForm.email}
+                  onChange={(e) => setSignupForm({ ...signupForm, email: e.target.value })}
+                  placeholder="rahul@company.com"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Department
+              </label>
+              <div className="relative">
+                <Building className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={signupForm.department}
+                  onChange={(e) => setSignupForm({ ...signupForm, department: e.target.value })}
+                  placeholder="Warehouse Operations"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={signupForm.password}
+                  onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })}
+                  placeholder="Min 6 chars"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirm Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={signupForm.confirmPassword}
+                  onChange={(e) =>
+                    setSignupForm({ ...signupForm, confirmPassword: e.target.value })
+                  }
+                  placeholder="Re-enter"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+              New accounts start with <strong>Staff</strong> access. Administrators can assign{' '}
+              <strong>Manager</strong> or <strong>Admin</strong> roles under User Accounts.
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm shadow-xs transition-colors disabled:opacity-60"
+            >
+              {submitting ? 'Creating Account...' : 'Create Account'}
+            </button>
+          </form>
+        )}
 
         <div className="mt-6 pt-5 border-t border-slate-200">
           <div className="text-xs text-slate-500 text-center">
