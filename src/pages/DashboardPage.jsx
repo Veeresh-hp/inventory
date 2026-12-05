@@ -21,6 +21,12 @@ import { useSettings } from '../context/SettingsContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import Badge from '../components/Badge.jsx';
 import StockChart from '../components/StockChart.jsx';
+import {
+  StockStatusDonutChart,
+  CategoryBarChart,
+  ProductStockBarChart,
+  OrderPipelineChart,
+} from '../components/AnalyticsCharts.jsx';
 import BestDealsModal from '../components/BestDealsModal.jsx';
 
 export default function DashboardPage() {
@@ -210,7 +216,11 @@ export default function DashboardPage() {
 
       {/* Role Workflow Summary Cards */}
       {roleCards.length > 0 && (
-        <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-${roleCards.length} gap-4`}>
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            roleCards.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          } gap-4`}
+        >
           {roleCards.map((card) => {
             const Icon = card.icon;
             return (
@@ -356,7 +366,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Stock Inward vs Outward Chart
+                Stock Inward vs Outward Bar Chart
               </h3>
               <p className="text-xs text-slate-500">Units received and dispatched by date</p>
             </div>
@@ -365,6 +375,86 @@ export default function DashboardPage() {
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-col">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">Stock Health Breakdown</h3>
+              <p className="text-xs text-slate-500">In Stock vs Low Stock vs Out of Stock</p>
+            </div>
+            <Link to="/inventory" className="text-xs font-medium text-blue-600 hover:underline">
+              Inventory
+            </Link>
+          </div>
+          <div className="flex-1 flex items-center">
+            <div className="w-full">
+              <StockStatusDonutChart data={data?.stockStatusBreakdown || []} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Product Stock Bar Chart + Category Stock Bar Chart */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Product Available Qty vs Minimum Level
+              </h3>
+              <p className="text-xs text-slate-500">
+                Highlights products near or below reorder threshold
+              </p>
+            </div>
+            <Link to="/products" className="text-xs font-medium text-blue-600 hover:underline">
+              Products
+            </Link>
+          </div>
+          <ProductStockBarChart data={data?.productStockChart || []} />
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Category Stock & Movement Bar Chart
+              </h3>
+              <p className="text-xs text-slate-500">
+                Available units, inward, and outward by category
+              </p>
+            </div>
+            {isAdmin && (
+              <Link to="/categories" className="text-xs font-medium text-blue-600 hover:underline">
+                Categories
+              </Link>
+            )}
+          </div>
+          <CategoryBarChart data={data?.categoryStockChart || []} />
+        </div>
+      </div>
+
+      {/* Order Pipeline + Low Stock List */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {(isAdmin || isManager) && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Order Pipeline Chart
+                </h3>
+                <p className="text-xs text-slate-500">Orders by procurement stage</p>
+              </div>
+              <Link to="/orders" className="text-xs font-medium text-blue-600 hover:underline">
+                Orders
+              </Link>
+            </div>
+            <OrderPipelineChart data={data?.orderStatusChart || []} />
+          </div>
+        )}
+
+        <div
+          className={`${
+            isAdmin || isManager ? 'lg:col-span-2' : 'lg:col-span-3'
+          } bg-white rounded-xl border border-slate-200 p-5 flex flex-col`}
+        >
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-base font-semibold text-slate-900">Low Stock Products</h3>
             <Link to="/inventory" className="text-xs font-medium text-blue-600 hover:underline">

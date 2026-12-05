@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Printer, Search } from 'lucide-react';
+import { Download, FileSpreadsheet, Printer, Search, BarChart3 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -183,6 +183,24 @@ export default function ReportsPage() {
     setSearch('');
   };
 
+  const chartItems = useMemo(() => {
+    if (!rows.length) return [];
+    const grouped = new Map();
+    for (const r of rows) {
+      const label = r.product_name || r.name || 'Item';
+      const qty =
+        reportType === 'inward' || reportType === 'outward'
+          ? Number(r.quantity) || 0
+          : Number(r.available_quantity) || 0;
+      grouped.set(label, (grouped.get(label) || 0) + qty);
+    }
+    return Array.from(grouped.entries())
+      .map(([label, value]) => ({ label, value }))
+      .slice(0, 10);
+  }, [rows, reportType]);
+
+  const chartMax = Math.max(1, ...chartItems.map((c) => c.value));
+
   return (
     <div className="space-y-5">
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
@@ -297,6 +315,45 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      {/* Report Visual Bar Chart */}
+      {!loading && chartItems.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-blue-600" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                {activeTitle} — Quantity Bar Chart
+              </h3>
+            </div>
+            <span className="text-xs text-slate-500">Top {chartItems.length} item(s)</span>
+          </div>
+          <div className="space-y-2.5">
+            {chartItems.map((item) => (
+              <div key={item.label} className="flex items-center gap-3 text-xs">
+                <div className="w-28 sm:w-48 truncate font-medium text-slate-700" title={item.label}>
+                  {item.label}
+                </div>
+                <div className="flex-1 h-4 rounded-md bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-md transition-all ${
+                      reportType === 'low_stock'
+                        ? 'bg-amber-500'
+                        : reportType === 'outward'
+                        ? 'bg-indigo-600'
+                        : 'bg-blue-600'
+                    }`}
+                    style={{
+                      width: `${item.value > 0 ? Math.max((item.value / chartMax) * 100, 3) : 0}%`,
+                    }}
+                  />
+                </div>
+                <div className="w-14 text-right font-bold text-slate-900">{item.value}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Printable Report Area */}
       <div className="print-container bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="hidden print-only p-6 border-b border-slate-200">
@@ -317,7 +374,7 @@ export default function ReportsPage() {
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
               <tr>
                 {columns.map((c) => (
-                  <th key={c.key} className="py-3 px-4">
+                  <th key={c.key} className="py-3 px-4 whitespace-nowrap">
                     {c.header}
                   </th>
                 ))}

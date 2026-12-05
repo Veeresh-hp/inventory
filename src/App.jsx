@@ -21,6 +21,7 @@ import AccountsPage from './pages/AccountsPage.jsx';
 import ReportsPage from './pages/ReportsPage.jsx';
 import NotificationsPage from './pages/NotificationsPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
+import ProfilePage from './pages/ProfilePage.jsx';
 
 function ProtectedRoute({ children, roles = null }) {
   const { user, loading } = useAuth();
@@ -185,9 +186,17 @@ export default function App() {
                 }
               />
               <Route
-                path="/settings"
+                path="/profile"
                 element={
                   <ProtectedRoute>
+                    <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  <ProtectedRoute roles={['Admin']}>
                     <SettingsPage />
                   </ProtectedRoute>
                 }

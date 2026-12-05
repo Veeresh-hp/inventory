@@ -1,17 +1,17 @@
 import express from 'express';
-import { db } from '../db.js';
+import { execute, nowStr, queryOne } from '../db.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { uploadCompanyLogo } from '../middleware/upload.js';
 
 const router = express.Router();
 
-router.get('/', (_req, res) => {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get();
+router.get('/', async (_req, res) => {
+  const settings = await queryOne('SELECT * FROM settings WHERE id = 1');
   res.json(settings);
 });
 
-router.put('/', requireAuth, requireAdmin, uploadCompanyLogo.single('logo'), (req, res) => {
-  const current = db.prepare('SELECT * FROM settings WHERE id = 1').get();
+router.put('/', requireAuth, requireAdmin, uploadCompanyLogo.single('logo'), async (req, res) => {
+  const current = await queryOne('SELECT * FROM settings WHERE id = 1');
   const companyName = String(req.body?.company_name || '').trim();
   const companyAddress = String(req.body?.company_address || '').trim();
   const phone = String(req.body?.phone || '').trim();
@@ -27,14 +27,15 @@ router.put('/', requireAuth, requireAdmin, uploadCompanyLogo.single('logo'), (re
     return res.status(400).json({ error: 'Company name is required.' });
   }
 
-  db.prepare(`
-    UPDATE settings SET
-      company_name = ?, company_logo = ?, company_address = ?,
-      phone = ?, email = ?, currency = ?, updated_at = datetime('now', 'localtime')
-    WHERE id = 1
-  `).run(companyName, companyLogo, companyAddress, phone, email, currency);
+  await execute(
+    `UPDATE settings SET
+       company_name = $1, company_logo = $2, company_address = $3,
+       phone = $4, email = $5, currency = $6, updated_at = $7
+     WHERE id = 1`,
+    [companyName, companyLogo, companyAddress, phone, email, currency, nowStr()]
+  );
 
-  const updated = db.prepare('SELECT * FROM settings WHERE id = 1').get();
+  const updated = await queryOne('SELECT * FROM settings WHERE id = 1');
   res.json(updated);
 });
 

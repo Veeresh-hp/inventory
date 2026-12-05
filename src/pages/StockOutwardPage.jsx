@@ -153,7 +153,39 @@ export default function StockOutwardPage() {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading stock outward records...
+          </div>
+        ) : records.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No stock outward records found.
+          </div>
+        ) : (
+          records.map((r) => (
+            <div key={r.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">{r.product_name}</div>
+                  <div className="text-xs font-mono text-slate-500">
+                    {r.reference_number} · {r.dispatch_date}
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                  -{r.quantity}
+                </span>
+              </div>
+              <div className="text-xs text-slate-600">
+                Customer: <strong className="text-slate-800">{r.customer_name}</strong>
+              </div>
+              {r.remarks && <div className="text-xs text-slate-500">{r.remarks}</div>}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

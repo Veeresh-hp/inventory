@@ -134,7 +134,54 @@ export default function SuppliersPage() {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading suppliers...
+          </div>
+        ) : suppliers.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No suppliers found.
+          </div>
+        ) : (
+          suppliers.map((s) => (
+            <div key={s.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="font-semibold text-slate-900">{s.supplier_name}</div>
+              {s.company_name && <div className="text-xs text-slate-600">{s.company_name}</div>}
+              <div className="text-xs text-slate-500 space-y-0.5">
+                <div>Phone: {s.phone}</div>
+                {s.email && <div>Email: {s.email}</div>}
+                {s.address && <div>Address: {s.address}</div>}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setViewItem(s)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <Eye className="w-3.5 h-3.5" /> View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEdit(s)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(s)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs font-medium text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

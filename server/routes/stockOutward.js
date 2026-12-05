@@ -1,10 +1,18 @@
 import express from 'express';
-import { db, computeStockStatus, createNotification, withTransaction } from '../db.js';
+import {
+  computeStockStatus,
+  createNotification,
+  execute,
+  nowStr,
+  queryAll,
+  queryOne,
+  withTransaction,
+} from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   const search = String(req.query.search || '').trim();
   const productId = req.query.product_id ? Number(req.query.product_id) : null;
   const fromDate = String(req.query.from_date || '').trim();
@@ -14,45 +22,45 @@ router.get('/', requireAuth, (req, res) => {
   const params = [];
 
   if (search) {
+    params.push(`%${search}%`);
+    const idx = params.length;
     conditions.push(
-      '(p.name LIKE ? OR p.sku LIKE ? OR so.customer_name LIKE ? OR so.reference_number LIKE ?)'
+      `(p.name ILIKE $${idx} OR p.sku ILIKE $${idx} OR so.customer_name ILIKE $${idx} OR so.reference_number ILIKE $${idx})`
     );
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   if (productId) {
-    conditions.push('so.product_id = ?');
     params.push(productId);
+    conditions.push(`so.product_id = $${params.length}`);
   }
   if (fromDate) {
-    conditions.push('so.dispatch_date >= ?');
     params.push(fromDate);
+    conditions.push(`so.dispatch_date >= $${params.length}`);
   }
   if (toDate) {
-    conditions.push('so.dispatch_date <= ?');
     params.push(toDate);
+    conditions.push(`so.dispatch_date <= $${params.length}`);
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const rows = db
-    .prepare(`
-      SELECT
-        so.*,
-        p.name AS product_name,
-        p.sku,
-        u.name AS created_by_name
-      FROM stock_outward so
-      JOIN products p ON p.id = so.product_id
-      LEFT JOIN users u ON u.id = so.created_by
-      ${whereClause}
-      ORDER BY so.dispatch_date DESC, so.id DESC
-    `)
-    .all(...params);
+  const rows = await queryAll(
+    `SELECT
+       so.*,
+       p.name AS product_name,
+       p.sku,
+       u.name AS created_by_name
+     FROM stock_outward so
+     JOIN products p ON p.id = so.product_id
+     LEFT JOIN users u ON u.id = so.created_by
+     ${whereClause}
+     ORDER BY so.dispatch_date DESC, so.id DESC`,
+    params
+  );
 
   res.json(rows);
 });
 
-router.post('/', requireAuth, (req, res) => {
+router.post('/', requireAuth, async (req, res) => {
   const productId = Number(req.body?.product_id);
   const quantity = Number(req.body?.quantity);
   const customerId = req.body?.customer_id ? Number(req.body.customer_id) : null;
@@ -75,7 +83,7 @@ router.post('/', requireAuth, (req, res) => {
   }
 
   if (customerId && !customerName) {
-    const cust = db.prepare('SELECT customer_name FROM customers WHERE id = ?').get(customerId);
+    const cust = await queryOne('SELECT customer_name FROM customers WHERE id = $1', [customerId]);
     if (cust) {
       customerName = cust.customer_name;
     }
@@ -84,9 +92,10 @@ router.post('/', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Customer name is required.' });
   }
 
-  const dupRef = db
-    .prepare('SELECT id FROM stock_outward WHERE reference_number = ?')
-    .get(referenceNumber);
+  const dupRef = await queryOne(
+    'SELECT id FROM stock_outward WHERE LOWER(reference_number) = LOWER($1)',
+    [referenceNumber]
+  );
   if (dupRef) {
     return res.status(409).json({
       error: `Duplicate transaction prevented: Reference number "${referenceNumber}" already exists.`,
@@ -94,8 +103,8 @@ router.post('/', requireAuth, (req, res) => {
   }
 
   try {
-    const record = withTransaction(() => {
-      const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+    const record = await withTransaction(async () => {
+      const product = await queryOne('SELECT * FROM products WHERE id = $1 FOR UPDATE', [productId]);
       if (!product) {
         const err = new Error('Selected product does not exist.');
         err.status = 404;
@@ -116,14 +125,14 @@ router.post('/', requireAuth, (req, res) => {
         throw err;
       }
 
-      const info = db
-        .prepare(`
-          INSERT INTO stock_outward (
-            product_id, quantity, customer_id, customer_name,
-            dispatch_date, reference_number, remarks, created_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-        .run(
+      const ts = nowStr();
+      const info = await execute(
+        `INSERT INTO stock_outward (
+           product_id, quantity, customer_id, customer_name,
+           dispatch_date, reference_number, remarks, created_by, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id`,
+        [
           productId,
           quantity,
           customerId,
@@ -131,41 +140,47 @@ router.post('/', requireAuth, (req, res) => {
           dispatchDate,
           referenceNumber,
           remarks,
-          req.user.id
-        );
+          req.user.id,
+          ts,
+        ]
+      );
 
       const newAvailable = product.available_quantity - quantity;
 
-      db.prepare(`
-        UPDATE products
-        SET available_quantity = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(newAvailable, productId);
+      await execute('UPDATE products SET available_quantity = $1, updated_at = $2 WHERE id = $3', [
+        newAvailable,
+        ts,
+        productId,
+      ]);
 
-      const inv = db.prepare('SELECT * FROM inventory WHERE product_id = ?').get(productId);
+      const inv = await queryOne('SELECT * FROM inventory WHERE product_id = $1 FOR UPDATE', [
+        productId,
+      ]);
       const minLevel = inv ? inv.minimum_stock_level : product.minimum_stock_level;
       const newStatus = computeStockStatus(newAvailable, minLevel);
 
       if (inv) {
-        db.prepare(`
-          UPDATE inventory
-          SET
-            stock_outward = stock_outward + ?,
-            available_quantity = ?,
-            stock_status = ?,
-            updated_at = datetime('now', 'localtime')
-          WHERE product_id = ?
-        `).run(quantity, newAvailable, newStatus, productId);
+        await execute(
+          `UPDATE inventory
+           SET
+             stock_outward = stock_outward + $1,
+             available_quantity = $2,
+             stock_status = $3,
+             updated_at = $4
+           WHERE product_id = $5`,
+          [quantity, newAvailable, newStatus, ts, productId]
+        );
       } else {
-        db.prepare(`
-          INSERT INTO inventory (
-            product_id, total_stock, stock_inward, stock_outward,
-            available_quantity, minimum_stock_level, stock_status
-          ) VALUES (?, ?, 0, ?, ?, ?, ?)
-        `).run(productId, product.available_quantity, quantity, newAvailable, minLevel, newStatus);
+        await execute(
+          `INSERT INTO inventory (
+             product_id, total_stock, stock_inward, stock_outward,
+             available_quantity, minimum_stock_level, stock_status, updated_at
+           ) VALUES ($1, $2, 0, $3, $4, $5, $6, $7)`,
+          [productId, product.available_quantity, quantity, newAvailable, minLevel, newStatus, ts]
+        );
       }
 
-      createNotification({
+      await createNotification({
         type: 'stock_outward',
         title: 'New Stock Outward',
         message: `Dispatched ${quantity} unit(s) of ${product.name} (${product.sku}) to ${customerName} [Ref: ${referenceNumber}].`,
@@ -173,14 +188,14 @@ router.post('/', requireAuth, (req, res) => {
       });
 
       if (newStatus === 'Out of Stock') {
-        createNotification({
+        await createNotification({
           type: 'out_of_stock',
           title: 'Out of Stock Alert',
           message: `${product.name} (${product.sku}) is now out of stock (0 remaining).`,
           product_id: productId,
         });
       } else if (newStatus === 'Low Stock') {
-        createNotification({
+        await createNotification({
           type: 'low_stock',
           title: 'Low Stock Alert',
           message: `${product.name} (${product.sku}) dropped to ${newAvailable} unit(s) (min level: ${minLevel}).`,
@@ -188,15 +203,14 @@ router.post('/', requireAuth, (req, res) => {
         });
       }
 
-      return db
-        .prepare(`
-          SELECT so.*, p.name AS product_name, p.sku, u.name AS created_by_name
-          FROM stock_outward so
-          JOIN products p ON p.id = so.product_id
-          LEFT JOIN users u ON u.id = so.created_by
-          WHERE so.id = ?
-        `)
-        .get(info.lastInsertRowid);
+      return queryOne(
+        `SELECT so.*, p.name AS product_name, p.sku, u.name AS created_by_name
+         FROM stock_outward so
+         JOIN products p ON p.id = so.product_id
+         LEFT JOIN users u ON u.id = so.created_by
+         WHERE so.id = $1`,
+        [info.lastInsertRowid]
+      );
     });
 
     res.status(201).json(record);

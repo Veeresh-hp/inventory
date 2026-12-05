@@ -1,18 +1,72 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import pg from 'pg';
 import bcrypt from 'bcryptjs';
 
-const DATA_DIR = path.resolve('data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const txStorage = new AsyncLocalStorage();
+
+let pool = null;
+
+export function getPool() {
+  if (!pool) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error('DATABASE_URL environment variable is required to connect to PostgreSQL.');
+    }
+    pool = new pg.Pool({
+      connectionString,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      idleTimeoutMillis: 30000,
+    });
+  }
+  return pool;
 }
 
-const DB_PATH = path.join(DATA_DIR, 'warehouse.db');
-export const db = new DatabaseSync(DB_PATH);
+function getClient() {
+  return txStorage.getStore() || getPool();
+}
 
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+export async function queryAll(text, params = []) {
+  const res = await getClient().query(text, params);
+  return res.rows;
+}
+
+export async function queryOne(text, params = []) {
+  const res = await getClient().query(text, params);
+  return res.rows[0] || null;
+}
+
+export async function execute(text, params = []) {
+  const res = await getClient().query(text, params);
+  return {
+    rows: res.rows,
+    rowCount: res.rowCount,
+    lastInsertRowid: res.rows[0]?.id ?? null,
+  };
+}
+
+export async function withTransaction(fn) {
+  const existing = txStorage.getStore();
+  if (existing) {
+    return fn(existing);
+  }
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const result = await txStorage.run(client, () => fn(client));
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 export const DEFAULT_ROLE_PERMISSIONS = {
   Admin: {
@@ -87,23 +141,13 @@ export function computeStockStatus(availableQty, minLevel) {
   return 'In Stock';
 }
 
-export function withTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    const result = fn();
-    db.exec('COMMIT;');
-    return result;
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
+export function nowStr() {
+  const now = new Date();
+  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  return ist.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-export function createNotification({
+export async function createNotification({
   type,
   title,
   message,
@@ -111,224 +155,176 @@ export function createNotification({
   user_id = null,
   order_id = null,
 }) {
-  const stmt = db.prepare(`
-    INSERT INTO notifications (type, title, message, product_id, user_id, order_id, is_read)
-    VALUES (?, ?, ?, ?, ?, ?, 0)
-  `);
-  const info = stmt.run(type, title, message, product_id, user_id, order_id);
-  return info.lastInsertRowid;
+  const res = await execute(
+    `INSERT INTO notifications (type, title, message, product_id, user_id, order_id, is_read, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 0, $7)
+     RETURNING id`,
+    [type, title, message, product_id, user_id, order_id, nowStr()]
+  );
+  return res.lastInsertRowid;
 }
 
-export function logActivity({ user, action, entity_type = '', entity_id = null, details = '' }) {
+export async function logActivity({
+  user,
+  action,
+  entity_type = '',
+  entity_id = null,
+  details = '',
+}) {
   if (!user) return;
-  db.prepare(`
-    INSERT INTO activity_logs (user_id, user_name, user_role, action, entity_type, entity_id, details)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(user.id || null, user.name || 'System', user.role || 'System', action, entity_type, entity_id, details);
+  await execute(
+    `INSERT INTO activity_logs (user_id, user_name, user_role, action, entity_type, entity_id, details, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      user.id || null,
+      user.name || 'System',
+      user.role || 'System',
+      action,
+      entity_type,
+      entity_id,
+      details,
+      nowStr(),
+    ]
+  );
 }
 
-function migrateLegacyTables() {
-  const usersMeta = db
-    .prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`)
-    .get();
-  if (usersMeta && (usersMeta.sql.includes("'Boss'") || !usersMeta.sql.includes('permissions'))) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec(`
-      CREATE TABLE users_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        password_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK(role IN ('Admin', 'Manager', 'Staff')),
-        phone TEXT DEFAULT '',
-        department TEXT DEFAULT '',
-        permissions TEXT NOT NULL DEFAULT '{}',
-        status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-      );
-      INSERT INTO users_new (id, name, username, email, password_hash, role, phone, department, permissions, status, created_at, updated_at)
-      SELECT id, name, username, email, password_hash,
-        CASE WHEN role = 'Boss' THEN 'Admin' ELSE role END,
-        COALESCE(phone, ''), COALESCE(department, ''), COALESCE(permissions, '{}'),
-        status, created_at, updated_at
-      FROM users;
-      DROP TABLE users;
-      ALTER TABLE users_new RENAME TO users;
-    `);
-    db.exec('PRAGMA foreign_keys = ON;');
-  }
+export async function initDatabase() {
+  const p = getPool();
 
-  const notifMeta = db
-    .prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='notifications'`)
-    .get();
-  if (notifMeta && (!notifMeta.sql.includes("'order_created'") || !notifMeta.sql.includes('user_id'))) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec(`
-      CREATE TABLE notifications_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type TEXT NOT NULL CHECK(type IN (
-          'low_stock', 'out_of_stock', 'stock_inward', 'stock_outward',
-          'order_created', 'order_allocated', 'approval_request', 'approval_decision', 'order_dispatched'
-        )),
-        title TEXT NOT NULL,
-        message TEXT NOT NULL,
-        product_id INTEGER,
-        user_id INTEGER,
-        order_id INTEGER,
-        is_read INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-      );
-      INSERT INTO notifications_new (id, type, title, message, product_id, is_read, created_at)
-      SELECT id, type, title, message, product_id, is_read, created_at FROM notifications;
-      DROP TABLE notifications;
-      ALTER TABLE notifications_new RENAME TO notifications;
-    `);
-    db.exec('PRAGMA foreign_keys = ON;');
-  }
-}
-
-export function initDatabase() {
-  db.exec(`
+  await p.query(`
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
-      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      username TEXT NOT NULL,
+      email TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('Admin', 'Manager', 'Staff')),
       phone TEXT DEFAULT '',
       department TEXT DEFAULT '',
       permissions TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username));
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
     CREATE TABLE IF NOT EXISTS categories (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
       description TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_name_lower ON categories (LOWER(name));
 
     CREATE TABLE IF NOT EXISTS products (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
-      sku TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      category_id INTEGER NOT NULL,
+      sku TEXT NOT NULL,
+      category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
       image_url TEXT DEFAULT '',
       description TEXT DEFAULT '',
-      purchase_price REAL NOT NULL DEFAULT 0 CHECK(purchase_price >= 0),
-      selling_price REAL NOT NULL DEFAULT 0 CHECK(selling_price >= 0),
+      purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK(purchase_price >= 0),
+      selling_price DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK(selling_price >= 0),
       available_quantity INTEGER NOT NULL DEFAULT 0 CHECK(available_quantity >= 0),
       minimum_stock_level INTEGER NOT NULL DEFAULT 0 CHECK(minimum_stock_level >= 0),
       status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_products_sku_lower ON products (LOWER(sku));
 
     CREATE TABLE IF NOT EXISTS inventory (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      product_id INTEGER NOT NULL UNIQUE,
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL UNIQUE REFERENCES products(id) ON DELETE CASCADE,
       total_stock INTEGER NOT NULL DEFAULT 0 CHECK(total_stock >= 0),
       stock_inward INTEGER NOT NULL DEFAULT 0 CHECK(stock_inward >= 0),
       stock_outward INTEGER NOT NULL DEFAULT 0 CHECK(stock_outward >= 0),
       available_quantity INTEGER NOT NULL DEFAULT 0 CHECK(available_quantity >= 0),
       minimum_stock_level INTEGER NOT NULL DEFAULT 0 CHECK(minimum_stock_level >= 0),
       stock_status TEXT NOT NULL DEFAULT 'Out of Stock' CHECK(stock_status IN ('In Stock', 'Low Stock', 'Out of Stock')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS suppliers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       supplier_name TEXT NOT NULL,
       company_name TEXT NOT NULL DEFAULT '',
       phone TEXT NOT NULL,
       email TEXT DEFAULT '',
       address TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS customers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       customer_name TEXT NOT NULL,
       phone TEXT NOT NULL,
       email TEXT DEFAULT '',
       address TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS stock_inward (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      product_id INTEGER NOT NULL,
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
       quantity INTEGER NOT NULL CHECK(quantity > 0),
-      supplier_id INTEGER,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
       supplier_name TEXT NOT NULL,
-      purchase_price REAL NOT NULL DEFAULT 0 CHECK(purchase_price >= 0),
+      purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK(purchase_price >= 0),
       received_date TEXT NOT NULL,
-      invoice_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      invoice_number TEXT NOT NULL,
       remarks TEXT DEFAULT '',
-      created_by INTEGER,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT,
-      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL,
-      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inward_invoice_lower ON stock_inward (LOWER(invoice_number));
 
     CREATE TABLE IF NOT EXISTS stock_outward (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      product_id INTEGER NOT NULL,
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
       quantity INTEGER NOT NULL CHECK(quantity > 0),
-      customer_id INTEGER,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
       customer_name TEXT NOT NULL,
       dispatch_date TEXT NOT NULL,
-      reference_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      reference_number TEXT NOT NULL,
       remarks TEXT DEFAULT '',
-      created_by INTEGER,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT,
-      FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
-      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_outward_ref_lower ON stock_outward (LOWER(reference_number));
 
     CREATE TABLE IF NOT EXISTS staff (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL UNIQUE,
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
       full_name TEXT NOT NULL,
-      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      username TEXT NOT NULL,
+      email TEXT NOT NULL,
       phone TEXT DEFAULT '',
       department TEXT DEFAULT 'Warehouse Operations',
       status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_username_lower ON staff (LOWER(username));
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_email_lower ON staff (LOWER(email));
 
     CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       type TEXT NOT NULL CHECK(type IN (
         'low_stock', 'out_of_stock', 'stock_inward', 'stock_outward',
         'order_created', 'order_allocated', 'approval_request', 'approval_decision', 'order_dispatched'
       )),
       title TEXT NOT NULL,
       message TEXT NOT NULL,
-      product_id INTEGER,
-      user_id INTEGER,
+      product_id INTEGER REFERENCES products(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
       order_id INTEGER,
       is_read INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS settings (
@@ -339,19 +335,19 @@ export function initDatabase() {
       phone TEXT DEFAULT '',
       email TEXT DEFAULT '',
       currency TEXT NOT NULL DEFAULT '₹',
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS orders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       order_number TEXT NOT NULL UNIQUE,
-      boss_id INTEGER NOT NULL,
-      product_id INTEGER NOT NULL,
+      boss_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
       requested_quantity INTEGER NOT NULL CHECK(requested_quantity > 0),
       available_at_order INTEGER NOT NULL DEFAULT 0,
       shortage_quantity INTEGER NOT NULL DEFAULT 0,
-      allocated_to_user_id INTEGER,
-      allocated_by_user_id INTEGER,
+      allocated_to_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      allocated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       allocated_at TEXT,
       status TEXT NOT NULL DEFAULT 'Pending Verification' CHECK(status IN (
         'Pending Verification',
@@ -365,81 +361,66 @@ export function initDatabase() {
         'Cancelled'
       )),
       notes TEXT DEFAULT '',
-      verified_by INTEGER,
+      verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       verified_at TEXT,
-      dispatched_by INTEGER,
+      dispatched_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       dispatched_to_name TEXT DEFAULT '',
-      stock_outward_id INTEGER,
+      stock_outward_id INTEGER REFERENCES stock_outward(id) ON DELETE SET NULL,
       dispatched_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (boss_id) REFERENCES users(id) ON DELETE RESTRICT,
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT,
-      FOREIGN KEY (allocated_to_user_id) REFERENCES users(id) ON DELETE SET NULL,
-      FOREIGN KEY (allocated_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
-      FOREIGN KEY (verified_by) REFERENCES users(id) ON DELETE SET NULL,
-      FOREIGN KEY (dispatched_by) REFERENCES users(id) ON DELETE SET NULL,
-      FOREIGN KEY (stock_outward_id) REFERENCES stock_outward(id) ON DELETE SET NULL
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS price_comparisons (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       report_number TEXT NOT NULL UNIQUE,
-      order_id INTEGER NOT NULL,
-      product_id INTEGER NOT NULL,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
       shortage_quantity INTEGER NOT NULL CHECK(shortage_quantity > 0),
-      submitted_by INTEGER NOT NULL,
+      submitted_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
       recommended_option_index INTEGER NOT NULL DEFAULT 0,
       recommended_source_type TEXT NOT NULL CHECK(recommended_source_type IN ('vendor', 'ecommerce')),
       recommended_vendor_name TEXT NOT NULL,
-      recommended_supplier_id INTEGER,
-      recommended_unit_price REAL NOT NULL CHECK(recommended_unit_price >= 0),
-      recommended_delivery_charge REAL NOT NULL DEFAULT 0 CHECK(recommended_delivery_charge >= 0),
-      recommended_total_price REAL NOT NULL CHECK(recommended_total_price >= 0),
+      recommended_supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      recommended_unit_price DOUBLE PRECISION NOT NULL CHECK(recommended_unit_price >= 0),
+      recommended_delivery_charge DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK(recommended_delivery_charge >= 0),
+      recommended_total_price DOUBLE PRECISION NOT NULL CHECK(recommended_total_price >= 0),
       recommended_delivery_time TEXT DEFAULT '',
       recommended_link TEXT DEFAULT '',
       manager_notes TEXT DEFAULT '',
       options_json TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'Pending Admin Approval' CHECK(status IN ('Pending Admin Approval', 'Approved', 'Rejected')),
-      reviewed_by INTEGER,
+      reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       reviewed_at TEXT,
       admin_remarks TEXT DEFAULT '',
-      purchased_inward_id INTEGER,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT,
-      FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT,
-      FOREIGN KEY (recommended_supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL,
-      FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
-      FOREIGN KEY (purchased_inward_id) REFERENCES stock_inward(id) ON DELETE SET NULL
+      purchased_inward_id INTEGER REFERENCES stock_inward(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+      updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
 
     CREATE TABLE IF NOT EXISTS activity_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER,
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       user_name TEXT NOT NULL,
       user_role TEXT NOT NULL,
       action TEXT NOT NULL,
       entity_type TEXT DEFAULT '',
       entity_id INTEGER,
       details TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
     );
   `);
 
-  migrateLegacyTables();
+  const userCountRow = await queryOne('SELECT COUNT(*)::int AS count FROM users');
+  if (userCountRow.count === 0) {
+    const insertUserSql = `
+      INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Active', $9, $9)
+      RETURNING id
+    `;
+    const ts = nowStr();
 
-  // Seed starter accounts only when users table is empty
-  const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (userCount === 0) {
-    const insertUser = db.prepare(`
-      INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')
-    `);
-
-    insertUser.run(
+    await execute(insertUserSql, [
       'System Administrator',
       'admin',
       'admin@warehouse.in',
@@ -447,10 +428,11 @@ export function initDatabase() {
       'Admin',
       '+91 98765 43210',
       'Administration',
-      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Admin)
-    );
+      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Admin),
+      ts,
+    ]);
 
-    insertUser.run(
+    await execute(insertUserSql, [
       'Procurement Manager',
       'manager',
       'manager@warehouse.in',
@@ -458,10 +440,11 @@ export function initDatabase() {
       'Manager',
       '+91 98000 00003',
       'Procurement & Dispatch',
-      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Manager)
-    );
+      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Manager),
+      ts,
+    ]);
 
-    const staffUser = insertUser.run(
+    const staffRes = await execute(insertUserSql, [
       'Warehouse Staff',
       'staff',
       'staff@warehouse.in',
@@ -469,52 +452,43 @@ export function initDatabase() {
       'Staff',
       '+91 98000 00001',
       'Warehouse Operations',
-      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Staff)
-    );
+      JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Staff),
+      ts,
+    ]);
 
-    db.prepare(`
-      INSERT INTO staff (user_id, full_name, username, email, phone, department, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'Active')
-    `).run(
-      staffUser.lastInsertRowid,
-      'Warehouse Staff',
-      'staff',
-      'staff@warehouse.in',
-      '+91 98000 00001',
-      'Warehouse Operations'
-    );
-  } else {
-    // Ensure existing users have valid default permissions populated if '{}'
-    const existingUsers = db.prepare('SELECT id, role, permissions FROM users').all();
-    const updatePerms = db.prepare('UPDATE users SET permissions = ? WHERE id = ?');
-    for (const u of existingUsers) {
-      if (!u.permissions || u.permissions === '{}') {
-        updatePerms.run(
-          JSON.stringify(DEFAULT_ROLE_PERMISSIONS[u.role] || DEFAULT_ROLE_PERMISSIONS.Staff),
-          u.id
-        );
-      }
-    }
-  }
-
-  // Seed default Settings row if empty
-  const settingsCount = db.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
-  if (settingsCount === 0) {
-    db.prepare(`
-      INSERT INTO settings (id, company_name, company_logo, company_address, phone, email, currency)
-      VALUES (1, ?, '', ?, ?, ?, ?)
-    `).run(
-      'StockFlow Warehouse',
-      '12 Industrial Estate, Phase II, Bengaluru, Karnataka 560058',
-      '+91 98765 43210',
-      'admin@warehouse.in',
-      '₹'
+    await execute(
+      `INSERT INTO staff (user_id, full_name, username, email, phone, department, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Active', $7, $7)`,
+      [
+        staffRes.lastInsertRowid,
+        'Warehouse Staff',
+        'staff',
+        'staff@warehouse.in',
+        '+91 98000 00001',
+        'Warehouse Operations',
+        ts,
+      ]
     );
   }
 
-  // Seed default categories if empty
-  const categoryCount = db.prepare('SELECT COUNT(*) AS count FROM categories').get().count;
-  if (categoryCount === 0) {
+  const settingsCountRow = await queryOne('SELECT COUNT(*)::int AS count FROM settings');
+  if (settingsCountRow.count === 0) {
+    await execute(
+      `INSERT INTO settings (id, company_name, company_logo, company_address, phone, email, currency, updated_at)
+       VALUES (1, $1, '', $2, $3, $4, $5, $6)`,
+      [
+        'StockFlow Warehouse',
+        '12 Industrial Estate, Phase II, Bengaluru, Karnataka 560058',
+        '+91 98765 43210',
+        'admin@warehouse.in',
+        '₹',
+        nowStr(),
+      ]
+    );
+  }
+
+  const catCountRow = await queryOne('SELECT COUNT(*)::int AS count FROM categories');
+  if (catCountRow.count === 0) {
     const defaultCategories = [
       ['Electronics', 'Electronic devices, gadgets, and hardware'],
       ['Furniture', 'Office and home furniture items'],
@@ -522,9 +496,11 @@ export function initDatabase() {
       ['Clothing', 'Apparel, uniforms, and garments'],
       ['Accessories', 'Cables, cases, tools, and add-on items'],
     ];
-    const insertCat = db.prepare('INSERT INTO categories (name, description) VALUES (?, ?)');
     for (const [name, desc] of defaultCategories) {
-      insertCat.run(name, desc);
+      await execute(
+        'INSERT INTO categories (name, description, created_at, updated_at) VALUES ($1, $2, $3, $3)',
+        [name, desc, nowStr()]
+      );
     }
   }
 }

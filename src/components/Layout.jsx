@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -19,6 +19,8 @@ import {
   Menu,
   X,
   Warehouse,
+  UserCircle,
+  ChevronDown,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
@@ -38,7 +40,7 @@ const navItems = [
   { label: 'User Accounts', to: '/accounts', icon: UserCog, roles: ['Admin'] },
   { label: 'Reports', to: '/reports', icon: FileBarChart2, roles: ['Admin'] },
   { label: 'Notifications', to: '/notifications', icon: Bell, roles: ['Admin', 'Manager', 'Staff'] },
-  { label: 'Settings', to: '/settings', icon: Settings, roles: ['Admin', 'Manager', 'Staff'] },
+  { label: 'Settings', to: '/settings', icon: Settings, roles: ['Admin'] },
 ];
 
 export default function Layout({ children }) {
@@ -47,9 +49,17 @@ export default function Layout({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const mainScrollRef = useRef(null);
 
   const visibleItems = navItems.filter((item) => item.roles.includes(user?.role));
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     let active = true;
@@ -75,7 +85,9 @@ export default function Layout({ children }) {
   };
 
   const activeTitle =
-    navItems.find((item) => item.to === location.pathname)?.label || 'Warehouse Inventory';
+    location.pathname === '/profile'
+      ? 'My Profile'
+      : navItems.find((item) => item.to === location.pathname)?.label || 'Warehouse Inventory';
 
   const SidebarContent = () => (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
@@ -152,8 +164,8 @@ export default function Layout({ children }) {
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
-      <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+    <div className="h-dvh overflow-hidden flex bg-slate-50 print:h-auto print:overflow-visible print:block">
+      <aside className="no-print hidden lg:block w-64 shrink-0 h-full">
         <SidebarContent />
       </aside>
 
@@ -169,23 +181,23 @@ export default function Layout({ children }) {
         </div>
       )}
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 h-full print:h-auto print:block">
+        <header className="no-print shrink-0 relative z-30 bg-white border-b border-slate-200 px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-lg sm:text-xl font-semibold text-slate-900 truncate">
+            <h1 className="text-base sm:text-xl font-semibold text-slate-900 truncate">
               {activeTitle}
             </h1>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => navigate('/notifications')}
@@ -198,22 +210,73 @@ export default function Layout({ children }) {
               )}
             </button>
 
-            <div className="flex items-center gap-2.5 pl-3 border-l border-slate-200">
-              <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-semibold text-sm flex items-center justify-center">
-                {user?.name?.[0]?.toUpperCase() || 'U'}
-              </div>
-              <div className="hidden sm:block text-left leading-tight">
-                <div className="text-sm font-medium text-slate-900">{user?.name}</div>
-                <div className="text-xs text-slate-500">
-                  {user?.role}
-                  {user?.department ? ` · ${user.department}` : ''}
+            <div className="relative pl-3 border-l border-slate-200">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
+                title="Open profile menu"
+              >
+                <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-semibold text-sm flex items-center justify-center">
+                  {user?.name?.[0]?.toUpperCase() || 'U'}
                 </div>
-              </div>
+                <div className="hidden sm:block text-left leading-tight">
+                  <div className="text-sm font-medium text-slate-900">{user?.name}</div>
+                  <div className="text-xs text-slate-500">
+                    {user?.role}
+                    {user?.department ? ` · ${user.department}` : ''}
+                  </div>
+                </div>
+                <ChevronDown className="w-4 h-4 text-slate-400 hidden sm:block" />
+              </button>
+
+              {profileMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setProfileMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-52 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-40">
+                    <div className="px-3.5 py-2 border-b border-slate-100 sm:hidden">
+                      <div className="text-sm font-semibold text-slate-900">{user?.name}</div>
+                      <div className="text-xs text-slate-500">{user?.role}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigate('/profile');
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                    >
+                      <UserCircle className="w-4 h-4 text-slate-500" />
+                      My Profile
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        handleLogout();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-rose-600 hover:bg-rose-50"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      Logout
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <div
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto overflow-x-clip print:overflow-visible print:h-auto"
+        >
+          <main className="p-3 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        </div>
       </div>
     </div>
   );

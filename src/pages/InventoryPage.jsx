@@ -98,7 +98,73 @@ export default function InventoryPage() {
         </select>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      {/* Mobile Cards */}
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading inventory...
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No inventory records found.
+          </div>
+        ) : (
+          rows.map((row) => {
+            const isLowOrOut =
+              row.stock_status === 'Low Stock' || row.stock_status === 'Out of Stock';
+            return (
+              <div key={row.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 truncate">{row.product_name}</div>
+                    <div className="text-xs font-mono text-slate-500">
+                      {row.sku} · {row.category_name}
+                    </div>
+                  </div>
+                  <Badge value={row.stock_status} />
+                </div>
+                <div className="grid grid-cols-4 gap-2 text-center text-xs bg-slate-50 rounded-lg p-2.5 border border-slate-200/70">
+                  <div>
+                    <span className="text-slate-500 block">Total</span>
+                    <span className="font-semibold text-slate-800">{row.total_stock}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">In</span>
+                    <span className="font-semibold text-emerald-700">+{row.stock_inward}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Out</span>
+                    <span className="font-semibold text-amber-700">-{row.stock_outward}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Avail</span>
+                    <span className="font-bold text-slate-900">{row.available_quantity}</span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>Min Level: {row.minimum_stock_level}</span>
+                  {canCompare && (
+                    <button
+                      type="button"
+                      onClick={() => setDealsTarget({ id: row.product_id, name: row.product_name })}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium ${
+                        isLowOrOut
+                          ? 'bg-blue-600 text-white'
+                          : 'border border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Find Best Deals
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

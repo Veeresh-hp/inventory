@@ -262,7 +262,58 @@ export default function AccountsPage() {
             </select>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="md:hidden space-y-3">
+            {loading ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+                Loading accounts...
+              </div>
+            ) : accounts.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+                No accounts found.
+              </div>
+            ) : (
+              accounts.map((acc) => (
+                <div key={acc.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">{acc.name}</div>
+                      <div className="text-xs text-slate-500 truncate">
+                        @{acc.username} · {acc.email}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Badge value={acc.role} />
+                      <Badge value={acc.status} />
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                    <span>Dept: {acc.department || '—'}</span>
+                    <span>Phone: {acc.phone || '—'}</span>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(acc)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Edit
+                    </button>
+                    {acc.id !== currentUser?.id && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(acc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs font-medium text-rose-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
@@ -364,7 +415,27 @@ export default function AccountsPage() {
             </select>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="md:hidden space-y-3">
+            {activityLogs.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+                No activity logs found.
+              </div>
+            ) : (
+              activityLogs.map((log) => (
+                <div key={log.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-slate-900">{log.user_name}</span>
+                    <Badge value={log.user_role} />
+                  </div>
+                  <div className="text-xs font-medium text-blue-700">{log.action}</div>
+                  {log.details && <div className="text-xs text-slate-600">{log.details}</div>}
+                  <div className="text-[11px] text-slate-400">{log.created_at}</div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

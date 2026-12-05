@@ -1,25 +1,31 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { db, withTransaction } from '../db.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  execute,
+  nowStr,
+  queryAll,
+  queryOne,
+  withTransaction,
+} from '../db.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, requireAdmin, (req, res) => {
+router.get('/', requireAuth, requireAdmin, async (req, res) => {
   const search = String(req.query.search || '').trim();
-  const rows = db
-    .prepare(`
-      SELECT s.*, u.role
-      FROM staff s
-      JOIN users u ON u.id = s.user_id
-      WHERE (? = '' OR s.full_name LIKE ? OR s.username LIKE ? OR s.email LIKE ? OR s.department LIKE ?)
-      ORDER BY s.id DESC
-    `)
-    .all(search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  const rows = await queryAll(
+    `SELECT s.*, u.role
+     FROM staff s
+     JOIN users u ON u.id = s.user_id
+     WHERE ($1 = '' OR s.full_name ILIKE $2 OR s.username ILIKE $2 OR s.email ILIKE $2 OR s.department ILIKE $2)
+     ORDER BY s.id DESC`,
+    [search, `%${search}%`]
+  );
   res.json(rows);
 });
 
-router.post('/', requireAuth, requireAdmin, (req, res) => {
+router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const fullName = String(req.body?.full_name || '').trim();
   const username = String(req.body?.username || '').trim();
   const email = String(req.body?.email || '').trim();
@@ -35,45 +41,43 @@ router.post('/', requireAuth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
   }
 
-  const dupUser = db
-    .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
-    .get(username, email);
+  const dupUser = await queryOne(
+    'SELECT id FROM users WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2)',
+    [username, email]
+  );
   if (dupUser) {
     return res.status(409).json({ error: 'Username or email is already in use.' });
   }
 
-  const created = withTransaction(() => {
+  const created = await withTransaction(async () => {
     const hash = bcrypt.hashSync(password, 10);
-    const userInfo = db
-      .prepare(`
-        INSERT INTO users (name, username, email, password_hash, role, status)
-        VALUES (?, ?, ?, ?, 'Staff', ?)
-      `)
-      .run(fullName, username, email, hash, status);
+    const ts = nowStr();
+    const userInfo = await execute(
+      `INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, 'Staff', $5, $6, $7, $8, $9, $9)
+       RETURNING id`,
+      [fullName, username, email, hash, phone, department, JSON.stringify(DEFAULT_ROLE_PERMISSIONS.Staff), status, ts]
+    );
 
-    const staffInfo = db
-      .prepare(`
-        INSERT INTO staff (user_id, full_name, username, email, phone, department, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(userInfo.lastInsertRowid, fullName, username, email, phone, department, status);
+    const staffInfo = await execute(
+      `INSERT INTO staff (user_id, full_name, username, email, phone, department, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+       RETURNING id`,
+      [userInfo.lastInsertRowid, fullName, username, email, phone, department, status, ts]
+    );
 
-    return db
-      .prepare(`
-        SELECT s.*, u.role
-        FROM staff s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.id = ?
-      `)
-      .get(staffInfo.lastInsertRowid);
+    return queryOne(
+      `SELECT s.*, u.role FROM staff s JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+      [staffInfo.lastInsertRowid]
+    );
   });
 
   res.status(201).json(created);
 });
 
-router.put('/:id', requireAuth, requireAdmin, (req, res) => {
+router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM staff WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT * FROM staff WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Staff member not found.' });
   }
@@ -93,60 +97,51 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
   }
 
-  const dupUser = db
-    .prepare('SELECT id FROM users WHERE (username = ? OR email = ?) AND id != ?')
-    .get(username, email, existing.user_id);
+  const dupUser = await queryOne(
+    'SELECT id FROM users WHERE (LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2)) AND id != $3',
+    [username, email, existing.user_id]
+  );
   if (dupUser) {
     return res.status(409).json({ error: 'Username or email is already used by another account.' });
   }
 
-  const updated = withTransaction(() => {
+  const updated = await withTransaction(async () => {
+    const ts = nowStr();
     if (password) {
       const hash = bcrypt.hashSync(password, 10);
-      db.prepare(`
-        UPDATE users SET
-          name = ?, username = ?, email = ?, password_hash = ?, status = ?,
-          updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(fullName, username, email, hash, status, existing.user_id);
+      await execute(
+        `UPDATE users SET name = $1, username = $2, email = $3, password_hash = $4, phone = $5, department = $6, status = $7, updated_at = $8 WHERE id = $9`,
+        [fullName, username, email, hash, phone, department, status, ts, existing.user_id]
+      );
     } else {
-      db.prepare(`
-        UPDATE users SET
-          name = ?, username = ?, email = ?, status = ?,
-          updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(fullName, username, email, status, existing.user_id);
+      await execute(
+        `UPDATE users SET name = $1, username = $2, email = $3, phone = $4, department = $5, status = $6, updated_at = $7 WHERE id = $8`,
+        [fullName, username, email, phone, department, status, ts, existing.user_id]
+      );
     }
 
-    db.prepare(`
-      UPDATE staff SET
-        full_name = ?, username = ?, email = ?, phone = ?, department = ?, status = ?,
-        updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(fullName, username, email, phone, department, status, id);
+    await execute(
+      `UPDATE staff SET full_name = $1, username = $2, email = $3, phone = $4, department = $5, status = $6, updated_at = $7 WHERE id = $8`,
+      [fullName, username, email, phone, department, status, ts, id]
+    );
 
-    return db
-      .prepare(`
-        SELECT s.*, u.role
-        FROM staff s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.id = ?
-      `)
-      .get(id);
+    return queryOne(
+      `SELECT s.*, u.role FROM staff s JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+      [id]
+    );
   });
 
   res.json(updated);
 });
 
-router.delete('/:id', requireAuth, requireAdmin, (req, res) => {
+router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM staff WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT * FROM staff WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Staff member not found.' });
   }
 
-  // Deleting user cascades to staff row; created_by on transactions becomes NULL
-  db.prepare('DELETE FROM users WHERE id = ?').run(existing.user_id);
+  await execute('DELETE FROM users WHERE id = $1', [existing.user_id]);
   res.json({ message: 'Staff member deleted successfully.' });
 });
 

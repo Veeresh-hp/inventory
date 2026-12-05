@@ -1,10 +1,9 @@
 import express from 'express';
-import { db } from '../db.js';
-import { requirePermission, requireAuth } from '../middleware/auth.js';
+import { queryAll, queryOne } from '../db.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// 10-minute in-memory cache keyed by `${productId}|${gl}|${query}`
 const dealsCache = new Map();
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -26,68 +25,59 @@ router.get('/:productId', requireAuth, requirePermission('can_compare_prices'), 
   const customQuery = String(req.query.q || '').trim();
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-  const product = db
-    .prepare(`
-      SELECT
-        p.*,
-        c.name AS category_name,
-        COALESCE(i.stock_status, 'Out of Stock') AS stock_status,
-        COALESCE(i.total_stock, p.available_quantity) AS total_stock
-      FROM products p
-      JOIN categories c ON c.id = p.category_id
-      LEFT JOIN inventory i ON i.product_id = p.id
-      WHERE p.id = ?
-    `)
-    .get(productId);
+  const product = await queryOne(
+    `SELECT
+       p.*,
+       c.name AS category_name,
+       COALESCE(i.stock_status, 'Out of Stock') AS stock_status,
+       COALESCE(i.total_stock, p.available_quantity)::int AS total_stock
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     LEFT JOIN inventory i ON i.product_id = p.id
+     WHERE p.id = $1`,
+    [productId]
+  );
 
   if (!product) {
     return res.status(404).json({ error: 'Product not found.' });
   }
 
-  const settings = db.prepare('SELECT currency FROM settings WHERE id = 1').get();
+  const settings = await queryOne('SELECT currency FROM settings WHERE id = 1');
   const gl = currencyToCountry(settings?.currency || '₹');
   const searchQuery = customQuery || product.name;
 
-  // 1. Internal Vendors: Past suppliers for this product + all registered suppliers
-  const pastVendorRows = db
-    .prepare(`
-      SELECT
-        si.supplier_id,
-        si.supplier_name,
-        MIN(si.purchase_price) AS lowest_price,
-        AVG(si.purchase_price) AS avg_price,
-        (
-          SELECT si2.purchase_price
-          FROM stock_inward si2
-          WHERE si2.product_id = ? AND si2.supplier_name = si.supplier_name
-          ORDER BY si2.received_date DESC, si2.id DESC
-          LIMIT 1
-        ) AS last_price,
-        SUM(si.quantity) AS total_supplied,
-        MAX(si.received_date) AS last_received_date,
-        COUNT(*) AS order_count,
-        s.company_name,
-        s.phone,
-        s.email,
-        s.address
-      FROM stock_inward si
-      LEFT JOIN suppliers s ON s.id = si.supplier_id
-      WHERE si.product_id = ?
-      GROUP BY si.supplier_name
-      ORDER BY lowest_price ASC
-    `)
-    .all(productId, productId);
-
-  const registeredSuppliers = db
-    .prepare('SELECT * FROM suppliers ORDER BY supplier_name ASC')
-    .all();
-
-  const seenSupplierIds = new Set(
-    pastVendorRows.map((v) => v.supplier_id).filter(Boolean)
+  const pastVendorRows = await queryAll(
+    `SELECT
+       si.supplier_id,
+       si.supplier_name,
+       MIN(si.purchase_price)::float AS lowest_price,
+       AVG(si.purchase_price)::float AS avg_price,
+       (
+         SELECT si2.purchase_price
+         FROM stock_inward si2
+         WHERE si2.product_id = $1 AND si2.supplier_name = si.supplier_name
+         ORDER BY si2.received_date DESC, si2.id DESC
+         LIMIT 1
+       )::float AS last_price,
+       SUM(si.quantity)::int AS total_supplied,
+       MAX(si.received_date) AS last_received_date,
+       COUNT(*)::int AS order_count,
+       s.company_name,
+       s.phone,
+       s.email,
+       s.address
+     FROM stock_inward si
+     LEFT JOIN suppliers s ON s.id = si.supplier_id
+     WHERE si.product_id = $1
+     GROUP BY si.supplier_id, si.supplier_name, s.company_name, s.phone, s.email, s.address
+     ORDER BY lowest_price ASC`,
+    [productId]
   );
-  const seenSupplierNames = new Set(
-    pastVendorRows.map((v) => v.supplier_name.toLowerCase())
-  );
+
+  const registeredSuppliers = await queryAll('SELECT * FROM suppliers ORDER BY supplier_name ASC');
+
+  const seenSupplierIds = new Set(pastVendorRows.map((v) => v.supplier_id).filter(Boolean));
+  const seenSupplierNames = new Set(pastVendorRows.map((v) => v.supplier_name.toLowerCase()));
 
   const pastVendors = pastVendorRows.map((v) => ({
     id: v.supplier_id || `hist-${v.supplier_name}`,
@@ -142,12 +132,9 @@ router.get('/:productId', requireAuth, requirePermission('can_compare_prices'), 
   const vendors = [...pastVendors, ...otherVendors];
   const bestVendorDeal =
     pastVendors.length > 0
-      ? pastVendors.reduce((best, cur) =>
-          cur.lowest_price < best.lowest_price ? cur : best
-        )
+      ? pastVendors.reduce((best, cur) => (cur.lowest_price < best.lowest_price ? cur : best))
       : null;
 
-  // 2. Live E-Commerce Market Deals via SerpApi
   const apiKey = process.env.SERPAPI_KEY;
   const cacheKey = `${productId}|${gl}|${searchQuery.toLowerCase()}`;
   let ecommerceDeals = [];
@@ -175,9 +162,7 @@ router.get('/:productId', requireAuth, requirePermission('can_compare_prices'), 
       if (!response.ok || data.error) {
         serpError = data.error || `SerpApi returned status ${response.status}`;
       } else {
-        const rawResults = Array.isArray(data.shopping_results)
-          ? data.shopping_results
-          : [];
+        const rawResults = Array.isArray(data.shopping_results) ? data.shopping_results : [];
 
         ecommerceDeals = rawResults
           .filter((item) => typeof item.extracted_price === 'number' && item.extracted_price > 0)

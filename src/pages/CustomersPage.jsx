@@ -132,7 +132,53 @@ export default function CustomersPage() {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading customers...
+          </div>
+        ) : customers.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No customers found.
+          </div>
+        ) : (
+          customers.map((c) => (
+            <div key={c.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="font-semibold text-slate-900">{c.customer_name}</div>
+              <div className="text-xs text-slate-500 space-y-0.5">
+                <div>Phone: {c.phone}</div>
+                {c.email && <div>Email: {c.email}</div>}
+                {c.address && <div>Address: {c.address}</div>}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setViewItem(c)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <Eye className="w-3.5 h-3.5" /> View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEdit(c)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(c)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs font-medium text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

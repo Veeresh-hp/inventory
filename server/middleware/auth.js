@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { db, resolvePermissions } from '../db.js';
+import { queryOne, resolvePermissions } from '../db.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'warehouse-inventory-secret-key-2026';
 
@@ -11,7 +11,7 @@ export function signToken(user) {
   );
 }
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   try {
     let token = null;
     if (req.headers.authorization?.startsWith('Bearer ')) {
@@ -23,9 +23,10 @@ export function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Authentication required. Please log in.' });
     }
     const decoded = jwt.verify(token, JWT_SECRET);
-    const user = db
-      .prepare('SELECT id, name, username, email, role, phone, department, permissions, status FROM users WHERE id = ?')
-      .get(decoded.id);
+    const user = await queryOne(
+      'SELECT id, name, username, email, role, phone, department, permissions, status FROM users WHERE id = $1',
+      [decoded.id]
+    );
 
     if (!user) {
       return res.status(401).json({ error: 'User account not found.' });

@@ -184,7 +184,40 @@ export default function StockInwardPage() {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading stock inward records...
+          </div>
+        ) : records.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No stock inward records found.
+          </div>
+        ) : (
+          records.map((r) => (
+            <div key={r.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">{r.product_name}</div>
+                  <div className="text-xs font-mono text-slate-500">
+                    {r.invoice_number} · {r.received_date}
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                  +{r.quantity}
+                </span>
+              </div>
+              <div className="text-xs text-slate-600 flex justify-between">
+                <span>Supplier: <strong className="text-slate-800">{r.supplier_name}</strong></span>
+                <span className="font-semibold text-slate-900">{formatCurrency(r.purchase_price)}</span>
+              </div>
+              {r.remarks && <div className="text-xs text-slate-500">{r.remarks}</div>}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

@@ -48,6 +48,16 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
+  const updateProfile = async (payload) => {
+    const data = await apiRequest('/api/auth/profile', {
+      method: 'PUT',
+      body: payload,
+    });
+    if (data.token) setStoredToken(data.token);
+    setUser(data.user);
+    return data;
+  };
+
   const logout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -76,6 +86,7 @@ export function AuthProvider({ children }) {
         hasPermission,
         login,
         signup,
+        updateProfile,
         logout,
       }}
     >

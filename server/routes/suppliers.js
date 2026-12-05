@@ -1,22 +1,21 @@
 import express from 'express';
-import { db } from '../db.js';
-import { requirePermission, requireAuth } from '../middleware/auth.js';
+import { execute, nowStr, queryAll, queryOne } from '../db.js';
+import { requireAuth, requirePermission } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   const search = String(req.query.search || '').trim();
-  const rows = db
-    .prepare(`
-      SELECT * FROM suppliers
-      WHERE (? = '' OR supplier_name LIKE ? OR company_name LIKE ? OR phone LIKE ? OR email LIKE ?)
-      ORDER BY id DESC
-    `)
-    .all(search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  const rows = await queryAll(
+    `SELECT * FROM suppliers
+     WHERE ($1 = '' OR supplier_name ILIKE $2 OR company_name ILIKE $2 OR phone ILIKE $2 OR email ILIKE $2)
+     ORDER BY id DESC`,
+    [search, `%${search}%`]
+  );
   res.json(rows);
 });
 
-router.post('/', requireAuth, requirePermission('can_manage_suppliers'), (req, res) => {
+router.post('/', requireAuth, requirePermission('can_manage_suppliers'), async (req, res) => {
   const supplierName = String(req.body?.supplier_name || '').trim();
   const companyName = String(req.body?.company_name || '').trim();
   const phone = String(req.body?.phone || '').trim();
@@ -27,20 +26,21 @@ router.post('/', requireAuth, requirePermission('can_manage_suppliers'), (req, r
     return res.status(400).json({ error: 'Supplier name and phone number are required.' });
   }
 
-  const info = db
-    .prepare(`
-      INSERT INTO suppliers (supplier_name, company_name, phone, email, address)
-      VALUES (?, ?, ?, ?, ?)
-    `)
-    .run(supplierName, companyName, phone, email, address);
+  const ts = nowStr();
+  const info = await execute(
+    `INSERT INTO suppliers (supplier_name, company_name, phone, email, address, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $6)
+     RETURNING id`,
+    [supplierName, companyName, phone, email, address, ts]
+  );
 
-  const created = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(info.lastInsertRowid);
+  const created = await queryOne('SELECT * FROM suppliers WHERE id = $1', [info.lastInsertRowid]);
   res.status(201).json(created);
 });
 
-router.put('/:id', requireAuth, requirePermission('can_manage_suppliers'), (req, res) => {
+router.put('/:id', requireAuth, requirePermission('can_manage_suppliers'), async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM suppliers WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id FROM suppliers WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Supplier not found.' });
   }
@@ -55,24 +55,24 @@ router.put('/:id', requireAuth, requirePermission('can_manage_suppliers'), (req,
     return res.status(400).json({ error: 'Supplier name and phone number are required.' });
   }
 
-  db.prepare(`
-    UPDATE suppliers SET
-      supplier_name = ?, company_name = ?, phone = ?, email = ?, address = ?,
-      updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(supplierName, companyName, phone, email, address, id);
+  await execute(
+    `UPDATE suppliers SET
+       supplier_name = $1, company_name = $2, phone = $3, email = $4, address = $5, updated_at = $6
+     WHERE id = $7`,
+    [supplierName, companyName, phone, email, address, nowStr(), id]
+  );
 
-  const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id);
+  const updated = await queryOne('SELECT * FROM suppliers WHERE id = $1', [id]);
   res.json(updated);
 });
 
-router.delete('/:id', requireAuth, requirePermission('can_manage_suppliers'), (req, res) => {
+router.delete('/:id', requireAuth, requirePermission('can_manage_suppliers'), async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM suppliers WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id FROM suppliers WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Supplier not found.' });
   }
-  db.prepare('DELETE FROM suppliers WHERE id = ?').run(id);
+  await execute('DELETE FROM suppliers WHERE id = $1', [id]);
   res.json({ message: 'Supplier deleted successfully.' });
 });
 

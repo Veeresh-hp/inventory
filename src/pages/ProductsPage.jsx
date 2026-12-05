@@ -226,8 +226,100 @@ export default function ProductsPage() {
         </select>
       </div>
 
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      {/* Mobile Cards */}
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading products...
+          </div>
+        ) : products.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No products found.
+          </div>
+        ) : (
+          products.map((p) => (
+            <div key={p.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {p.image_url ? (
+                    <img
+                      src={assetUrl(p.image_url)}
+                      alt={p.name}
+                      className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center shrink-0">
+                      <Package className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 truncate">{p.name}</div>
+                    <div className="text-xs font-mono text-slate-500">{p.sku} · {p.category_name}</div>
+                  </div>
+                </div>
+                <Badge value={p.status} />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2.5 border border-slate-200/70">
+                <div>
+                  <span className="text-slate-500 block">Buy</span>
+                  <span className="font-medium text-slate-800">{formatCurrency(p.purchase_price)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Sell</span>
+                  <span className="font-medium text-slate-900">{formatCurrency(p.selling_price)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Stock / Min</span>
+                  <span className="font-bold text-slate-900">
+                    {p.available_quantity} / {p.minimum_stock_level}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setViewProduct(p)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <Eye className="w-3.5 h-3.5" /> View
+                </button>
+                {isAdmin && (
+                  <>
+                    {(p.stock_status === 'Low Stock' || p.stock_status === 'Out of Stock') && (
+                      <button
+                        type="button"
+                        onClick={() => setDealsTarget({ id: p.id, name: p.name })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" /> Deals
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs font-medium text-rose-600"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

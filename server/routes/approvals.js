@@ -1,10 +1,10 @@
 import express from 'express';
-import { db, createNotification, logActivity, withTransaction } from '../db.js';
+import { createNotification, execute, logActivity, nowStr, queryAll, queryOne, withTransaction } from '../db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   const status = String(req.query.status || '').trim();
 
   if (req.user.role !== 'Admin' && req.user.role !== 'Manager') {
@@ -15,51 +15,56 @@ router.get('/', requireAuth, (req, res) => {
   const params = [];
 
   if (req.user.role === 'Manager') {
-    conditions.push('pc.submitted_by = ?');
     params.push(req.user.id);
+    conditions.push(`pc.submitted_by = $${params.length}`);
   }
   if (status) {
-    conditions.push('pc.status = ?');
     params.push(status);
+    conditions.push(`pc.status = $${params.length}`);
   }
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const rows = db
-    .prepare(`
-      SELECT
-        pc.*,
-        o.order_number,
-        o.requested_quantity,
-        o.status AS order_status,
-        o.boss_id,
-        boss.name AS boss_name,
-        p.name AS product_name,
-        p.sku,
-        p.available_quantity AS current_available_quantity,
-        p.purchase_price AS current_purchase_price,
-        sub.name AS submitted_by_name,
-        rev.name AS reviewed_by_name
-      FROM price_comparisons pc
-      JOIN orders o ON o.id = pc.order_id
-      JOIN users boss ON boss.id = o.boss_id
-      JOIN products p ON p.id = pc.product_id
-      JOIN users sub ON sub.id = pc.submitted_by
-      LEFT JOIN users rev ON rev.id = pc.reviewed_by
-      ${whereClause}
-      ORDER BY pc.id DESC
-    `)
-    .all(...params)
-    .map((r) => ({
-      ...r,
-      options: JSON.parse(r.options_json || '[]'),
-    }));
+  const rows = (
+    await queryAll(
+      `SELECT
+         pc.*,
+         o.order_number,
+         o.requested_quantity,
+         o.status AS order_status,
+         o.boss_id,
+         boss.name AS boss_name,
+         p.name AS product_name,
+         p.sku,
+         p.available_quantity AS current_available_quantity,
+         p.purchase_price AS current_purchase_price,
+         sub.name AS submitted_by_name,
+         rev.name AS reviewed_by_name
+       FROM price_comparisons pc
+       JOIN orders o ON o.id = pc.order_id
+       JOIN users boss ON boss.id = o.boss_id
+       JOIN products p ON p.id = pc.product_id
+       JOIN users sub ON sub.id = pc.submitted_by
+       LEFT JOIN users rev ON rev.id = pc.reviewed_by
+       ${whereClause}
+       ORDER BY pc.id DESC`,
+      params
+    )
+  ).map((r) => ({
+    ...r,
+    options: JSON.parse(r.options_json || '[]'),
+  }));
 
   res.json(rows);
 });
 
-router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchases'), (req, res) => {
+router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchases'), async (req, res) => {
   const id = Number(req.params.id);
-  const decision = req.body?.decision === 'Approved' ? 'Approved' : req.body?.decision === 'Rejected' ? 'Rejected' : null;
+  const decision =
+    req.body?.decision === 'Approved'
+      ? 'Approved'
+      : req.body?.decision === 'Rejected'
+      ? 'Rejected'
+      : null;
   const adminRemarks = String(req.body?.admin_remarks || '').trim();
 
   if (!decision) {
@@ -67,8 +72,8 @@ router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchas
   }
 
   try {
-    const updated = withTransaction(() => {
-      const comp = db.prepare('SELECT * FROM price_comparisons WHERE id = ?').get(id);
+    const updated = await withTransaction(async () => {
+      const comp = await queryOne('SELECT * FROM price_comparisons WHERE id = $1 FOR UPDATE', [id]);
       if (!comp) {
         const err = new Error('Price comparison report not found.');
         err.status = 404;
@@ -80,30 +85,31 @@ router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchas
         throw err;
       }
 
-      const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(comp.order_id);
-      const product = db.prepare('SELECT name FROM products WHERE id = ?').get(comp.product_id);
+      const order = await queryOne('SELECT * FROM orders WHERE id = $1', [comp.order_id]);
+      const product = await queryOne('SELECT name FROM products WHERE id = $1', [comp.product_id]);
+      const ts = nowStr();
 
-      db.prepare(`
-        UPDATE price_comparisons SET
-          status = ?,
-          reviewed_by = ?,
-          reviewed_at = datetime('now', 'localtime'),
-          admin_remarks = ?,
-          updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(decision, req.user.id, adminRemarks, id);
+      await execute(
+        `UPDATE price_comparisons SET
+           status = $1,
+           reviewed_by = $2,
+           reviewed_at = $3,
+           admin_remarks = $4,
+           updated_at = $3
+         WHERE id = $5`,
+        [decision, req.user.id, ts, adminRemarks, id]
+      );
 
       const nextOrderStatus =
         decision === 'Approved' ? 'Approved for Purchase' : 'Purchase Rejected';
 
-      db.prepare(`
-        UPDATE orders SET
-          status = ?,
-          updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(nextOrderStatus, comp.order_id);
+      await execute('UPDATE orders SET status = $1, updated_at = $2 WHERE id = $3', [
+        nextOrderStatus,
+        ts,
+        comp.order_id,
+      ]);
 
-      createNotification({
+      await createNotification({
         type: 'approval_decision',
         title: `Purchase ${decision}`,
         message: `${comp.report_number} (${order.order_number}) for ${product.name} from ${comp.recommended_vendor_name} was ${decision.toLowerCase()} by ${req.user.name}.${adminRemarks ? ` Remarks: ${adminRemarks}` : ''}`,
@@ -112,7 +118,7 @@ router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchas
         order_id: comp.order_id,
       });
 
-      createNotification({
+      await createNotification({
         type: 'approval_decision',
         title: `Order Purchase ${decision}`,
         message: `${order.order_number}: Proposed procurement of ${comp.shortage_quantity} unit(s) of ${product.name} was ${decision.toLowerCase()} by Admin.`,
@@ -121,7 +127,7 @@ router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchas
         order_id: comp.order_id,
       });
 
-      logActivity({
+      await logActivity({
         user: req.user,
         action: `${decision} Purchase Report`,
         entity_type: 'price_comparison',
@@ -129,7 +135,7 @@ router.post('/:id/decision', requireAuth, requirePermission('can_approve_purchas
         details: `${comp.report_number} (${order.order_number}): ${decision} ${comp.recommended_vendor_name}`,
       });
 
-      return db.prepare('SELECT * FROM price_comparisons WHERE id = ?').get(id);
+      return queryOne('SELECT * FROM price_comparisons WHERE id = $1', [id]);
     });
 
     res.json(updated);

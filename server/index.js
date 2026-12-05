@@ -27,7 +27,7 @@ if (fs.existsSync(path.resolve('.env'))) {
   process.loadEnvFile(path.resolve('.env'));
 }
 
-initDatabase();
+await initDatabase();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -61,10 +61,9 @@ app.use('/api/orders', ordersRoutes);
 app.use('/api/approvals', approvalsRoutes);
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok' });
+  res.json({ status: 'ok', database: 'postgresql' });
 });
 
-// Serve built React app if dist exists
 const distDir = path.resolve('dist');
 if (fs.existsSync(distDir)) {
   app.use(express.static(distDir));
@@ -76,7 +75,6 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-// Global error handler (including Multer upload errors)
 app.use((err, _req, res, _next) => {
   console.error(err);
   res.status(err.status || 400).json({ error: err.message || 'Internal server error' });

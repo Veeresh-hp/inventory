@@ -181,7 +181,7 @@ export default function NotificationsPage() {
             return (
               <div
                 key={n.id}
-                className={`p-4 flex items-start justify-between gap-4 ${
+                className={`p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4 ${
                   n.is_read ? 'bg-white' : 'bg-blue-50/40'
                 }`}
               >

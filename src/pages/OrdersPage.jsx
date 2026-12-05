@@ -480,8 +480,148 @@ export default function OrdersPage() {
         )}
       </div>
 
+      {/* Mobile Order Cards */}
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            Loading orders...
+          </div>
+        ) : orders.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-400">
+            No product orders found.
+          </div>
+        ) : (
+          orders.map((ord) => {
+            const canProcess = isAdmin || isManager;
+            const canVerify =
+              canProcess &&
+              hasPermission('can_verify_orders') &&
+              ord.status === 'Pending Verification';
+            const canCompare =
+              canProcess &&
+              hasPermission('can_compare_prices') &&
+              ['Shortage Detected - Comparing Prices', 'Purchase Rejected'].includes(ord.status);
+            const canReceive =
+              canProcess &&
+              hasPermission('can_manage_inward') &&
+              ord.status === 'Approved for Purchase';
+            const canDispatch =
+              canProcess &&
+              hasPermission('can_dispatch_orders') &&
+              [
+                'Stock Sufficient - Ready for Dispatch',
+                'Stock Received - Ready for Dispatch',
+              ].includes(ord.status);
+
+            return (
+              <div key={ord.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-xs font-bold text-blue-700">
+                      {ord.order_number}
+                    </div>
+                    <div className="font-semibold text-slate-900 truncate mt-0.5">
+                      {ord.product_name}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {ord.sku} · By {ord.boss_name}
+                    </div>
+                  </div>
+                  <Badge value={ord.status} />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2.5 border border-slate-200/70">
+                  <div>
+                    <span className="text-slate-500 block">Requested</span>
+                    <span className="font-bold text-slate-900">{ord.requested_quantity}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Available</span>
+                    <span className="font-semibold text-slate-800">
+                      {ord.current_available_quantity}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Allocated</span>
+                    <span className="font-medium text-slate-800 truncate block">
+                      {ord.allocated_to_name || 'Open'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+                  {isAdmin && ord.status !== 'Dispatched' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllocateOrder(ord);
+                        setAllocateUserId(
+                          ord.allocated_to_user_id ? String(ord.allocated_to_user_id) : ''
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      Allocate
+                    </button>
+                  )}
+                  {canVerify && (
+                    <button
+                      type="button"
+                      onClick={() => handleVerifyStock(ord)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Verify Stock
+                    </button>
+                  )}
+                  {canCompare && (
+                    <button
+                      type="button"
+                      onClick={() => openComparisonBuilder(ord)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-medium"
+                    >
+                      <Scale className="w-3.5 h-3.5" />
+                      Compare & Report
+                    </button>
+                  )}
+                  {canReceive && (
+                    <button
+                      type="button"
+                      onClick={() => openReceiveModal(ord)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-medium"
+                    >
+                      <ArrowDownToLine className="w-3.5 h-3.5" />
+                      Receive Stock
+                    </button>
+                  )}
+                  {canDispatch && (
+                    <button
+                      type="button"
+                      onClick={() => openDispatchModal(ord)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Dispatch Exact
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setViewOrder(ord)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Details
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
       {/* Orders Table */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">

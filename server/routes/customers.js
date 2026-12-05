@@ -1,22 +1,21 @@
 import express from 'express';
-import { db } from '../db.js';
+import { execute, nowStr, queryAll, queryOne } from '../db.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   const search = String(req.query.search || '').trim();
-  const rows = db
-    .prepare(`
-      SELECT * FROM customers
-      WHERE (? = '' OR customer_name LIKE ? OR phone LIKE ? OR email LIKE ? OR address LIKE ?)
-      ORDER BY id DESC
-    `)
-    .all(search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  const rows = await queryAll(
+    `SELECT * FROM customers
+     WHERE ($1 = '' OR customer_name ILIKE $2 OR phone ILIKE $2 OR email ILIKE $2 OR address ILIKE $2)
+     ORDER BY id DESC`,
+    [search, `%${search}%`]
+  );
   res.json(rows);
 });
 
-router.post('/', requireAuth, requireAdmin, (req, res) => {
+router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const customerName = String(req.body?.customer_name || '').trim();
   const phone = String(req.body?.phone || '').trim();
   const email = String(req.body?.email || '').trim();
@@ -26,20 +25,21 @@ router.post('/', requireAuth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Customer name and phone number are required.' });
   }
 
-  const info = db
-    .prepare(`
-      INSERT INTO customers (customer_name, phone, email, address)
-      VALUES (?, ?, ?, ?)
-    `)
-    .run(customerName, phone, email, address);
+  const ts = nowStr();
+  const info = await execute(
+    `INSERT INTO customers (customer_name, phone, email, address, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $5)
+     RETURNING id`,
+    [customerName, phone, email, address, ts]
+  );
 
-  const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid);
+  const created = await queryOne('SELECT * FROM customers WHERE id = $1', [info.lastInsertRowid]);
   res.status(201).json(created);
 });
 
-router.put('/:id', requireAuth, requireAdmin, (req, res) => {
+router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM customers WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id FROM customers WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Customer not found.' });
   }
@@ -53,24 +53,24 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Customer name and phone number are required.' });
   }
 
-  db.prepare(`
-    UPDATE customers SET
-      customer_name = ?, phone = ?, email = ?, address = ?,
-      updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(customerName, phone, email, address, id);
+  await execute(
+    `UPDATE customers SET
+       customer_name = $1, phone = $2, email = $3, address = $4, updated_at = $5
+     WHERE id = $6`,
+    [customerName, phone, email, address, nowStr(), id]
+  );
 
-  const updated = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+  const updated = await queryOne('SELECT * FROM customers WHERE id = $1', [id]);
   res.json(updated);
 });
 
-router.delete('/:id', requireAuth, requireAdmin, (req, res) => {
+router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM customers WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id FROM customers WHERE id = $1', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Customer not found.' });
   }
-  db.prepare('DELETE FROM customers WHERE id = ?').run(id);
+  await execute('DELETE FROM customers WHERE id = $1', [id]);
   res.json({ message: 'Customer deleted successfully.' });
 });
 

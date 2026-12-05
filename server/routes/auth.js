@@ -1,21 +1,22 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import {
-  db,
   DEFAULT_ROLE_PERMISSIONS,
   createNotification,
+  execute,
   logActivity,
+  nowStr,
+  queryAll,
+  queryOne,
   resolvePermissions,
   withTransaction,
 } from '../db.js';
 import { requireAuth, signToken } from '../middleware/auth.js';
 
 const router = express.Router();
-
-// In-memory store for forgot-password verification codes (10 min expiry)
 const resetCodes = new Map();
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
 
@@ -23,9 +24,10 @@ router.post('/login', (req, res) => {
     return res.status(400).json({ error: 'Email/Username and password are required.' });
   }
 
-  const user = db
-    .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
-    .get(identifier, identifier);
+  const user = await queryOne(
+    'SELECT * FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1)',
+    [identifier]
+  );
 
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Invalid email/username or password.' });
@@ -47,7 +49,7 @@ router.post('/login', (req, res) => {
     status: user.status,
   };
 
-  logActivity({
+  await logActivity({
     user: safeUser,
     action: 'Logged In',
     entity_type: 'auth',
@@ -65,7 +67,7 @@ router.post('/login', (req, res) => {
   res.json({ user: safeUser, token });
 });
 
-router.post('/signup', (req, res) => {
+router.post('/signup', async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const username = String(req.body?.username || '').trim();
   const email = String(req.body?.email || '').trim();
@@ -85,9 +87,10 @@ router.post('/signup', (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
   }
 
-  const existing = db
-    .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
-    .get(username, email);
+  const existing = await queryOne(
+    'SELECT id FROM users WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2)',
+    [username, email]
+  );
   if (existing) {
     return res.status(409).json({ error: 'An account with this username or email already exists.' });
   }
@@ -95,21 +98,23 @@ router.post('/signup', (req, res) => {
   const role = 'Staff';
   const permissions = DEFAULT_ROLE_PERMISSIONS.Staff;
 
-  const safeUser = withTransaction(() => {
+  const safeUser = await withTransaction(async () => {
     const hash = bcrypt.hashSync(password, 10);
-    const info = db
-      .prepare(`
-        INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')
-      `)
-      .run(name, username, email, hash, role, phone, department, JSON.stringify(permissions));
+    const ts = nowStr();
+    const info = await execute(
+      `INSERT INTO users (name, username, email, password_hash, role, phone, department, permissions, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Active', $9, $9)
+       RETURNING id`,
+      [name, username, email, hash, role, phone, department, JSON.stringify(permissions), ts]
+    );
 
     const userId = Number(info.lastInsertRowid);
 
-    db.prepare(`
-      INSERT INTO staff (user_id, full_name, username, email, phone, department, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'Active')
-    `).run(userId, name, username, email, phone, department);
+    await execute(
+      `INSERT INTO staff (user_id, full_name, username, email, phone, department, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Active', $7, $7)`,
+      [userId, name, username, email, phone, department, ts]
+    );
 
     const createdUser = {
       id: userId,
@@ -123,7 +128,7 @@ router.post('/signup', (req, res) => {
       status: 'Active',
     };
 
-    logActivity({
+    await logActivity({
       user: createdUser,
       action: 'Signed Up',
       entity_type: 'auth',
@@ -131,11 +136,11 @@ router.post('/signup', (req, res) => {
       details: `${name} (@${username}) registered a new Staff account`,
     });
 
-    const admins = db
-      .prepare("SELECT id FROM users WHERE status = 'Active' AND role = 'Admin'")
-      .all();
+    const admins = await queryAll(
+      "SELECT id FROM users WHERE status = 'Active' AND role = 'Admin'"
+    );
     for (const adm of admins) {
-      createNotification({
+      await createNotification({
         type: 'order_created',
         title: 'New User Registered',
         message: `${name} (@${username}, ${email}) signed up as Staff. Review role or permissions under User Accounts if needed.`,
@@ -165,15 +170,85 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
-router.post('/forgot-password', (req, res) => {
+router.put('/profile', requireAuth, async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const username = String(req.body?.username || '').trim();
+  const email = String(req.body?.email || '').trim();
+  const phone = String(req.body?.phone || '').trim();
+  const department = String(req.body?.department || '').trim();
+
+  if (!name || !username || !email) {
+    return res.status(400).json({ error: 'Name, username, and email are required.' });
+  }
+  if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({
+      error: 'Username must be 3–32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+  }
+
+  const dup = await queryOne(
+    'SELECT id FROM users WHERE (LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2)) AND id != $3',
+    [username, email, req.user.id]
+  );
+  if (dup) {
+    return res.status(409).json({ error: 'Username or email is already used by another account.' });
+  }
+
+  const updatedUser = await withTransaction(async () => {
+    const ts = nowStr();
+    await execute(
+      `UPDATE users SET name = $1, username = $2, email = $3, phone = $4, department = $5, updated_at = $6 WHERE id = $7`,
+      [name, username, email, phone, department, ts, req.user.id]
+    );
+
+    const staffRow = await queryOne('SELECT id FROM staff WHERE user_id = $1', [req.user.id]);
+    if (staffRow) {
+      await execute(
+        `UPDATE staff SET full_name = $1, username = $2, email = $3, phone = $4, department = $5, updated_at = $6 WHERE user_id = $7`,
+        [name, username, email, phone, department || 'Warehouse Operations', ts, req.user.id]
+      );
+    }
+
+    const row = await queryOne(
+      'SELECT id, name, username, email, role, phone, department, permissions, status FROM users WHERE id = $1',
+      [req.user.id]
+    );
+    const safe = {
+      ...row,
+      permissions: resolvePermissions(row.role, row.permissions),
+    };
+
+    await logActivity({
+      user: safe,
+      action: 'Updated Profile',
+      entity_type: 'user',
+      entity_id: safe.id,
+      details: `${safe.name} (@${safe.username}) updated their profile details`,
+    });
+
+    return safe;
+  });
+
+  const token = signToken(updatedUser);
+  res.cookie('token', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000,
+  });
+
+  res.json({ user: updatedUser, token, message: 'Profile updated successfully.' });
+});
+
+router.post('/forgot-password', async (req, res) => {
   const identifier = String(req.body?.identifier || '').trim();
   if (!identifier) {
     return res.status(400).json({ error: 'Please enter your registered email or username.' });
   }
 
-  const user = db
-    .prepare('SELECT id, email, username, status FROM users WHERE email = ? OR username = ?')
-    .get(identifier, identifier);
+  const user = await queryOne(
+    'SELECT id, email, username, status FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1)',
+    [identifier]
+  );
 
   if (!user) {
     return res.status(404).json({ error: 'No account found with that email or username.' });
@@ -196,7 +271,7 @@ router.post('/forgot-password', (req, res) => {
   });
 });
 
-router.post('/reset-password', (req, res) => {
+router.post('/reset-password', async (req, res) => {
   const identifier = String(req.body?.identifier || '').trim();
   const code = String(req.body?.code || '').trim();
   const newPassword = String(req.body?.newPassword || '');
@@ -208,9 +283,10 @@ router.post('/reset-password', (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
   }
 
-  const user = db
-    .prepare('SELECT id FROM users WHERE email = ? OR username = ?')
-    .get(identifier, identifier);
+  const user = await queryOne(
+    'SELECT id FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1)',
+    [identifier]
+  );
 
   if (!user) {
     return res.status(404).json({ error: 'Account not found.' });
@@ -222,16 +298,17 @@ router.post('/reset-password', (req, res) => {
   }
 
   const hash = bcrypt.hashSync(newPassword, 10);
-  db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
+  await execute('UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3', [
     hash,
-    user.id
-  );
+    nowStr(),
+    user.id,
+  ]);
   resetCodes.delete(user.id);
 
   res.json({ message: 'Password has been reset successfully. You can now log in.' });
 });
 
-router.post('/change-password', requireAuth, (req, res) => {
+router.post('/change-password', requireAuth, async (req, res) => {
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
 
@@ -242,16 +319,25 @@ router.post('/change-password', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 6 characters.' });
   }
 
-  const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(req.user.id);
+  const user = await queryOne('SELECT id, password_hash FROM users WHERE id = $1', [req.user.id]);
   if (!user || !bcrypt.compareSync(currentPassword, user.password_hash)) {
     return res.status(400).json({ error: 'Current password is incorrect.' });
   }
 
   const hash = bcrypt.hashSync(newPassword, 10);
-  db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
+  await execute('UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3', [
     hash,
-    req.user.id
-  );
+    nowStr(),
+    req.user.id,
+  ]);
+
+  await logActivity({
+    user: req.user,
+    action: 'Changed Password',
+    entity_type: 'auth',
+    entity_id: req.user.id,
+    details: `${req.user.name} updated their account password`,
+  });
 
   res.json({ message: 'Password updated successfully.' });
 });
